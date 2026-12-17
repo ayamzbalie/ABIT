@@ -93,12 +93,15 @@ jangan dipakai di server publik. Endpoint chat/status selalu publik.
   disuntikkan ke system prompt. Sebagian tercatat otomatis dari chat
   ("nama saya …", "saya suka …", "tolong ingat …"), sisanya bisa ditambah/hapus
   manual di panel admin Memory
-- **System prompt "AyamBit Pro"**: persona bawaan yang menyugesti model berperilaku
-  seperti model pro — berpikir langkah demi langkah, inti dulu baru detail, contoh
-  konkret, jujur saat tidak tahu, kode lengkap + penjelasan, fakta dijawab langsung.
-  Prompt-nya Bahasa Inggris (model lebih nurut) tapi menginstruksikan menjawab dalam
-  bahasa user. Bisa diedit/reset di panel admin Pengaturan. Jujur saja: ini sugesti
-  prompt, **bukan** mengubah kemampuan dasar model 2B-nya
+- **System prompt singkat**: bawaan cuma 3 kalimat (identitas + jawab singkat
+  dalam bahasa user + pakai konteks). Prompt panjang "AyamBit Pro" versi lama
+  ternyata dibeo berulang-ulang oleh model 2B dan tidak dijawab, jadi tidak
+  lagi jadi bawaan; admin tetap bisa bereksperimen lewat panel Pengaturan,
+  tapi prompt pendek jauh lebih nurut di model sekecil ini. Template chat
+  resmi BitNet (`Human: ... BITNETAssistant:`) mengabaikan peran system,
+  jadi instruksi singkat digabung ke awal prompt
+- **Sapaan & tool dijawab langsung**: "hai", hitungan, dan tanggal/jam
+  dijawab dari hasil pasti tanpa menunggu model
 - **Pengaturan generasi** dari UI: temperature, max tokens, top-p (tersimpan di
   `settings.json`, diteruskan ke llama-cli)
 - **Tools aman**: kalkulator (evaluasi ekspresi matematika via AST terbatas,

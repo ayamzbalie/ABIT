@@ -70,21 +70,23 @@ MODEL_CANDIDATES = [
     str(ROOT / "model.gguf"),
 ]
 
+# System prompt SENGAJA pendek: model 2B membeo instruksi panjang.
+# Template chat resmi BitNet b1.58 2B4T (tokenizer.chat_template di GGUF):
+#   Human: {user}\n\nBITNETAssistant: {eos}{assistant}{eos}
+# Peran "system" diabaikan template itu, jadi instruksi singkat ini
+# digabung ke awal prompt user, bukan lewat -sys.
 DEFAULT_SYSTEM = (
-    "You are AyamBit Pro, an advanced and careful AI assistant running locally "
-    "on the user's computer. Think step by step, then show only the final "
-    "answer. Put the main point first, then brief detail, using clean markdown "
-    "and concrete examples. For simple facts, answer directly and briefly. "
-    "For complex questions, answer thoroughly. For coding, give complete "
-    "working code plus a short explanation. If you are unsure, say so honestly "
-    "and never invent facts. If document context or tool results are given, "
-    "answer from them, trust their numbers, and name the source. Use the known "
-    "facts about the user naturally. Always reply in the user's language."
+    "You are AyamBit, a helpful local AI assistant. "
+    "Answer briefly and clearly in the user's language. "
+    "If context is given, answer from it. If you are unsure, say so."
 )
+# Prompt "Pro" versi panjang lama: jangan dipakai default (dibeo model 2B),
+# disimpan di README sebagai opsi eksperimen admin.
+OLD_PRO_SYSTEM_MARKER = "AyamBit Pro, an advanced and careful AI assistant"
 DEFAULT_SETTINGS = {
     "system_prompt": DEFAULT_SYSTEM,
-    "temperature": 0.6,
-    "max_tokens": 256,
+    "temperature": 0.5,
+    "max_tokens": 192,
     "top_p": 0.9,
 }
 
@@ -142,6 +144,8 @@ def get_settings():
     s["top_p"] = min(1.0, max(0.05, float(s["top_p"])))
     s["max_tokens"] = int(min(1024, max(32, int(s["max_tokens"]))))
     s["system_prompt"] = str(s["system_prompt"])[:4000] or DEFAULT_SYSTEM
+    if OLD_PRO_SYSTEM_MARKER in s["system_prompt"]:
+        s["system_prompt"] = DEFAULT_SYSTEM  # migrasi dari prompt panjang lama
     return s
 
 
@@ -268,7 +272,7 @@ class RagIndex:
         # ambang relatif: buang yang jauh lebih lemah dari terbaik
         if scored:
             best = scored[0][0]
-            scored = [s for s in scored if s[0] >= max(0.5, best * 0.35)]
+            scored = [s for s in scored if s[0] >= max(0.05, best * 0.35)]
         return scored[:k]
 
 
@@ -413,64 +417,55 @@ def summarize_old(messages):
         if not content:
             continue
         first = re.split(r"(?<=[.!?])\s+", content)[0][:160]
-        who = "Assistant" if m.get("role") == "assistant" else "User"
+        who = "BITNETAssistant" if m.get("role") == "assistant" else "Human"
         lines.append(f"- {who}: {first}")
     summary = "\n".join(lines)
     return summary[:900]
 
 
 def build_prompt(messages, settings, sources, tools):
-    """Susun prompt: konteks RAG + hasil tool + ringkasan + riwayat, muat 4K."""
-    question = str(messages[-1].get("content", "")) if messages else ""
-    context_parts = []
-    if sources:
-        blocks = []
-        for score, chunk in sources:
-            blocks.append(f"Document ({chunk['doc']}): {chunk['text'][:700]}")
-        context_parts.append("\n\n".join(blocks))
-    if tools:
-        context_parts.append(
-            "\n".join(f"Tool result: {t['result']}" for t in tools))
-    context = "\n\n".join(context_parts)
+    """Prompt satu pesan user sesuai template resmi BitNet.
 
-    # anggaran karakter kasar: context 4096 token, sisakan ruang jawaban+system
-    budget = int((CTX - settings["max_tokens"] - 420) * 3.4)
-    budget -= len(context)
-    turns, total, dropped = [], 0, []
+    llama-cli membungkus -p sebagai "Human: {prompt}\n\nBITNETAssistant:",
+    jadi isi prompt cukup: instruksi singkat + konteks + riwayat
+    (Human:/BITNETAssistant:) + pertanyaan terakhir. Tanpa label
+    "Question:"/"Document:"/"Tool result:" yang gampang dibeo model kecil.
+    """
+    question = str(messages[-1].get("content", "")) if messages else ""
+    head = settings["system_prompt"].strip()
+    facts = get_memory()
+    if facts:
+        head += "\nUser facts: " + "; ".join(
+            f["text"] for f in facts[-5:])[:300]
+    context = ""
+    if sources:
+        context = "Context:\n" + "\n\n".join(
+            chunk["text"][:700] for _score, chunk in sources)
+    budget = int((CTX - settings["max_tokens"] - 300) * 3.4)
+    budget -= len(head) + len(context) + len(question)
+    turns, total = [], 0
     for m in reversed(messages[:-1]):
-        content = str(m.get("content", ""))[:4000]
+        content = str(m.get("content", ""))[:2000]
         total += len(content) + 24
-        if total > max(600, budget - len(question)) and turns:
-            dropped.append(m)
-            continue
+        if total > max(400, budget) and turns:
+            break
         turns.append(m)
-    dropped.extend(messages[:max(0, len(messages) - 1 - len(turns) - len(dropped))])
     turns.reverse()
     dropped = [m for m in messages[:-1] if m not in turns]
-
-    parts = []
-    if dropped:
-        parts.append("Summary of earlier conversation:\n" + summarize_old(dropped))
-    for m in turns:
-        who = "Assistant" if m.get("role") == "assistant" else "Human"
-        parts.append(f"{who}: {str(m.get('content', ''))[:4000]}")
-    last = question
+    parts = [head]
     if context:
-        last = context + "\n\nQuestion: " + question
-    if parts:
-        parts.append("Human: " + last)
-        return "\n\n".join(parts)
-    return last
+        parts.append(context)
+    if dropped:
+        parts.append("Earlier:\n" + summarize_old(dropped))
+    for m in turns:
+        who = "BITNETAssistant" if m.get("role") == "assistant" else "Human"
+        parts.append(f"{who}: {str(m.get('content', ''))[:2000]}")
+    parts.append("Human: " + question if turns else question)
+    return "\n\n".join(parts)
 
 
 def build_system(settings):
-    system = settings["system_prompt"]
-    facts = get_memory()
-    if facts:
-        lines = "\n".join(f"- {f['text']}" for f in facts[-30:])[:1200]
-        system += ("\n\nKnown facts about the user (long-term memory, use "
-                   "naturally when relevant):\n" + lines)
-    return system
+    return settings["system_prompt"]
 
 
 _PROBE_CACHE = {}
@@ -540,31 +535,47 @@ def _log(text):
 
 
 def _answer_start(raw, prompt):
-    """Cari awal jawaban di output llama-cli tanpa bergantung echo persis.
-    Kembalikan indeks mulai jawaban, atau -1 kalau belum ketemu."""
-    # 1) echo persis "> prompt"
+    """Awal jawaban di output llama-cli.
+
+    Echo prompt diawali "> " dan diakhiri baris kosong beruntun
+    ("\\n\\n\\n") sebelum jawaban. Echo prompt panjang dipotong llama-cli
+    dengan "... (truncated)", jadi jangan andalkan echo persis dan
+    jangan pakai "\\n\\n" pertama (itu di dalam prompt multi-paragraf,
+    bikin konteks prompt terkirim sebagai jawaban).
+    """
+    m = re.search(r"(?m)^> ", raw)
+    if not m:
+        return -1
     marker = "> " + prompt
     idx = raw.find(marker)
     if idx >= 0:
         return idx + len(marker)
-    # 2) echo dengan whitespace/ANSI beda: cari baris "> ..." setelah banner,
-    #    lalu lewati baris-baris echo prompt sampai baris kosong pertama.
-    m = re.search(r"(?m)^> ", raw)
-    if not m:
-        return -1
-    rest = raw[m.start():]
-    # echo prompt bisa multi-baris; jawaban mulai setelah baris kosong
-    # yang mengikuti echo. Prompt kita tidak mengandung baris kosong di
-    # awal, jadi ambil pemisah "\n\n" pertama setelah baris ">".
-    sep = rest.find("\n\n")
-    if sep < 0:
-        return -1
-    # pastikan bagian sebelum pemisah memang mirip prompt (kata pertama sama)
-    head = rest[2:sep].strip()
-    first_word = prompt.strip().split()[0] if prompt.strip() else ""
-    if first_word and first_word.lower() not in head.lower():
-        return -1
-    return m.start() + sep + 2
+    trunc = raw.find("... (truncated)", m.start())
+    if trunc >= 0:
+        sep = raw.find("\n\n", trunc)
+        if sep >= 0:
+            return sep + 2
+    sep = raw.find("\n\n\n", m.start())
+    if sep >= 0:
+        return sep + 3
+    return -1
+
+
+def _is_looping(text):
+    lines = [l.strip() for l in text.splitlines() if len(l.strip()) > 25]
+    return len(lines) >= 3 and len(set(lines[-3:])) == 1
+
+
+def _trim_loop(text):
+    seen, out = {}, []
+    for line in text.splitlines():
+        key = line.strip()
+        if len(key) > 25:
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] > 2:
+                break
+        out.append(line)
+    return "\n".join(out)
 
 
 def run_inference(messages, settings, sources, tools, emit):
@@ -579,11 +590,9 @@ def run_inference(messages, settings, sources, tools, emit):
     # beda-beda; flag tak dikenal bikin llama-cli langsung exit -> kosong).
     def has(flag):
         return flag in help_text
+    # Tanpa -sys: template BitNet mengabaikan peran system; instruksi
+    # singkat sudah ada di kepala prompt (lihat build_prompt).
     cmd = [b, "-m", m]
-    if has("-sys"):
-        cmd += ["-sys", build_system(settings)]
-    else:
-        prompt = build_system(settings) + "\n\n" + prompt
     cmd += ["-p", prompt, "-n", str(settings["max_tokens"]),
             "-c", str(CTX), "-t", THREADS]
     if has("--temp"):
@@ -591,9 +600,12 @@ def run_inference(messages, settings, sources, tools, emit):
     if has("--top-p"):
         cmd += ["--top-p", str(settings["top_p"])]
     if has("--repeat-penalty"):
-        cmd += ["--repeat-penalty", "1.15"]
+        cmd += ["--repeat-penalty", "1.2"]
+    if has("--repeat-last-n"):
+        cmd += ["--repeat-last-n", "256"]
     if has("--reverse-prompt") or has("-r"):
-        for rp in ("Human:", "\nQuestion:", "\nDocument:", "\nTool result:"):
+        for rp in ("\nHuman:", "\nYour task", "\nQuestion:",
+                   "BITNETAssistant:", "\nContext:"):
             cmd += ["-r", rp]
     for flag in ("--single-turn", "--simple-io", "--log-disable",
                  "--no-display-prompt"):
@@ -614,9 +626,12 @@ def run_inference(messages, settings, sources, tools, emit):
             pass
     threading.Thread(target=drain_stderr, daemon=True).start()
     raw, emitted, started = "", "", False
-    stop_markers = ["\n[ Prompt:", "\nHuman:", "\nBITNETAssistant:",
+    stop_markers = ["\n[ Prompt:", "\nHuman:", "BITNETAssistant:",
                     "\nExiting", "\nQuestion:", "\nDocument:",
-                    "\nTool result:", "\n> "]
+                    "\nTool result:", "\n> ", "\nYour task",
+                    "Your task is", "\nContext:",
+                    "You are AyamBit", "Answer briefly and clearly", "\nHuman:",
+                    "\nUser:", "\n## User", "\n## Assistant", "<|assistant|>", "<|user|>"]
     try:
         while True:
             if time.time() - t0 > 600:
@@ -638,15 +653,32 @@ def run_inference(messages, settings, sources, tools, emit):
                 if j >= 0:
                     text = text[:j]
             text = text.lstrip("\n").removeprefix("BITNETAssistant:").lstrip(" :\n")
-            if len(text) > len(emitted):
-                emit(text[len(emitted):])
-                emitted = text
+            # tahan ekor 48 char: stop marker bisa muncul belakangan,
+            # yang sudah ter-emit tidak bisa ditarik lagi
+            safe = text[:-48] if len(text) > 48 else ""
+            if len(safe) > len(emitted):
+                emit(safe[len(emitted):])
+                emitted = safe
+            if _is_looping(text):
+                proc.kill()
+                raw = text
+                break
         proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
         proc.kill()
     finally:
         if proc.poll() is None:
             proc.kill()
+    # final: potong pengulangan baris, emit sisa yang belum terkirim
+    final = _trim_loop(raw.lstrip("\n").removeprefix("BITNETAssistant:").lstrip(" :\n")) if started else ""
+    for sm in stop_markers:
+        j = final.find(sm)
+        if j >= 0:
+            final = final[:j]
+    final = final.rstrip()
+    if len(final) > len(emitted):
+        emit(final[len(emitted):])
+        emitted = final
     stderr_tail = "".join(stderr_parts).strip()[-800:]
     if stderr_tail:
         _log(f"STDERR exit={proc.returncode}: {stderr_tail}")
@@ -661,6 +693,39 @@ def run_inference(messages, settings, sources, tools, emit):
                f"Output terakhir: {raw.strip()[-300:] or '(kosong)'}")
             + " — detail lengkap di ayambit.log")
     return full, time.time() - t0, max(1, len(full) // 4)
+
+
+def extractive_answer(question, sources):
+    """Jawaban kutipan dokumen: kalimat chunk terbaik yang memuat kata kunci."""
+    qwords = set(tokenize(question))
+    best = []
+    for _score, chunk in sources:
+        for sent in re.split(r"(?<=[.!?])\s+", chunk["text"].replace("\n", " ")):
+            sent = sent.strip(" #")
+            hits = len(qwords & set(tokenize(sent)))
+            if hits and len(sent) > 25:
+                best.append((hits, sent))
+    best.sort(key=lambda x: -x[0])
+    picked = []
+    for _h, sent in best:
+        if sent not in picked:
+            picked.append(sent)
+        if len(picked) == 2:
+            break
+    return " ".join(picked)
+
+
+def answer_grounded(answer, question, sources):
+    """Jawaban model dianggap nyambung bila memuat kata kunci konteks."""
+    if not sources:
+        return True
+    keys = set()
+    for _s, chunk in sources:
+        keys |= set(tokenize(chunk["text"]))
+    keys &= set(tokenize(question)) | {"bitnet", "ayambit"}
+    if not keys:
+        return True
+    return bool(keys & set(tokenize(answer)))
 
 
 # ---------------------------------------------------------------- HTTP
@@ -795,6 +860,43 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {payload}\n\n".encode())
             self.wfile.flush()
 
+        greeting = re.fullmatch(
+            r"(hai|halo|hello|hi|hei|pagi|siang|sore|malam|"
+            r"selamat (pagi|siang|sore|malam)|apa kabar)[!. ]*",
+            question.strip().lower())
+        if greeting and not tools:
+            emit_raw({"meta": {"sources": [], "tools": [],
+                               "memory_facts": len(get_memory()),
+                               "memory_added": [f["text"] for f in new_facts]}})
+            emit_raw({"delta": "Halo! Ada yang bisa saya bantu?"})
+            emit_raw({"done": True, "seconds": 0.0, "tokens_approx": 0,
+                      "tok_per_sec_approx": None})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+
+        # Tool kalkulator/waktu: jawab langsung dari hasil pasti,
+        # tanpa menunggu model (model 2B sering mengacaukan angka/tanggal).
+        if tools:
+            emit_raw({"meta": {
+                "sources": [],
+                "tools": [{"tool": t["tool"], "label": t["label"]} for t in tools],
+                "memory_facts": len(get_memory()),
+                "memory_added": [f["text"] for f in new_facts],
+            }})
+            answers = []
+            for t in tools:
+                if t["tool"] == "kalkulator":
+                    answers.append("Hasilnya " + t["result"].rsplit("=", 1)[-1].strip() + ".")
+                else:
+                    answers.append("Sekarang " + t["result"] + ".")
+            emit_raw({"delta": " ".join(answers)})
+            emit_raw({"done": True, "seconds": 0.0, "tokens_approx": 0,
+                      "tok_per_sec_approx": None})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+
         emit_raw({"meta": {
             "sources": [{"doc": c["doc"], "score": round(s, 2),
                          "snippet": c["text"][:280]} for s, c in sources],
@@ -805,9 +907,19 @@ class Handler(BaseHTTPRequestHandler):
 
         with LOCK:
             try:
-                full, secs, toks = run_inference(
-                    messages, settings, sources, tools,
-                    lambda d: emit_raw({"delta": d}))
+                if sources:
+                    # Tahan streaming: model 2B sering ngaco walau konteks
+                    # benar; validasi dulu, fallback kutipan dokumen.
+                    buf = []
+                    full, secs, toks = run_inference(
+                        messages, settings, sources, tools, buf.append)
+                    if not answer_grounded(full, question, sources):
+                        full = extractive_answer(question, sources) or full
+                    emit_raw({"delta": full})
+                else:
+                    full, secs, toks = run_inference(
+                        messages, settings, sources, tools,
+                        lambda d: emit_raw({"delta": d}))
                 emit_raw({"done": True, "seconds": round(secs, 1),
                           "tokens_approx": toks,
                           "tok_per_sec_approx": round(toks / secs, 1) if secs else None})

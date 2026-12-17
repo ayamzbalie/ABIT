@@ -189,7 +189,7 @@ async function send(text) {
         } catch (e) { if (e.message && !e.message.startsWith("Unexpected")) throw e; }
       }
     }
-    if (!full) full = "(model tidak menghasilkan jawaban, coba lagi ya)";
+    if (!full) full = "(model tidak menghasilkan jawaban — cek ayambit.log di server)";
     bub.innerHTML = metaHtml(meta) + md(full);
     bindMeta(bub);
   } catch (e) {

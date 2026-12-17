@@ -9,3 +9,4 @@ settings.json
 knowledge_index.json
 knowledge/*
 !knowledge/contoh-ayambit.md
+ayambit.log

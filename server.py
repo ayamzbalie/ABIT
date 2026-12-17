@@ -101,11 +101,24 @@ def find(candidates, pattern=None):
 
 
 def binary_path():
-    return find(BIN_CANDIDATES, "llama-cli")
+    b = find(BIN_CANDIDATES, "llama-cli")
+    return b
 
 
 def model_path():
-    return find(MODEL_CANDIDATES, "*.gguf")
+    m = find(MODEL_CANDIDATES)
+    if m:
+        return m
+    # Fallback pencarian rekursif: WAJIB file besar. Tanpa filter ini server
+    # bisa nyangkut ke ggml-vocab-*.gguf (file vocab kecil bawaan llama.cpp
+    # di bitnet.cpp/3rdparty) lalu status bilang "siap" padahal model asli
+    # belum ada / belum lengkap -> llama-cli gagal load -> jawaban kosong.
+    cands = [p for p in ROOT.rglob("*.gguf")
+             if ".git" not in str(p) and "vocab" not in p.name.lower()
+             and p.stat().st_size > 500_000_000]
+    if cands:
+        return str(max(cands, key=lambda p: p.stat().st_size))
+    return None
 
 
 # ---------------------------------------------------------------- state files
@@ -460,55 +473,165 @@ def build_system(settings):
     return system
 
 
+_PROBE_CACHE = {}
+
+
+def probe_binary(b):
+    """Cek binary benar-benar bisa dieksekusi + flag apa saja yang didukung.
+    Hasil di-cache per path+mtime. Kembalikan (ok, detail, help_text)."""
+    try:
+        key = (b, Path(b).stat().st_mtime)
+    except Exception:
+        key = (b, 0)
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    ok, detail, help_text = False, "", ""
+    if not os.access(b, os.X_OK):
+        detail = f"binary {b} tidak executable (chmod +x)"
+    else:
+        try:
+            r = subprocess.run([b, "--help"], capture_output=True, text=True,
+                               timeout=15)
+            help_text = (r.stdout or "") + (r.stderr or "")
+            ok = r.returncode == 0 and bool(help_text.strip())
+            if not ok:
+                detail = (f"binary gagal jalan (exit {r.returncode}): "
+                          + (help_text.strip()[-300:] or "tanpa output"))
+        except Exception as e:
+            detail = f"binary gagal dieksekusi: {e}"
+    _PROBE_CACHE[key] = (ok, detail, help_text)
+    return ok, detail, help_text
+
+
 def status():
     b, m = binary_path(), model_path()
     base = {"model": "BitNet b1.58 2B4T",
             "knowledge": {"documents": len(RAG.docs), "chunks": len(RAG.chunks)},
-            "memory_facts": len(get_memory())}
-    if b and m:
-        return {**base, "ready": True,
-                "detail": "Model lokal siap di CPU, tanpa limit kuota."}
-    missing = []
+            "memory_facts": len(get_memory()),
+            "binary": b, "model_file": m,
+            "model_size_mb": round(Path(m).stat().st_size / 1e6) if m else None}
+    problems = []
     if not b:
-        missing.append("binary bitnet.cpp (llama-cli) belum ada — build dulu, lihat README")
+        problems.append("binary bitnet.cpp (llama-cli) belum ada — build dulu, lihat README")
+    else:
+        ok, detail, _ = probe_binary(b)
+        if not ok:
+            problems.append(detail)
     if not m:
-        missing.append("file model .gguf belum ada — download dulu, lihat README")
-    return {**base, "ready": False, "detail": "; ".join(missing)}
+        problems.append("file model .gguf (>500MB) belum ada — download dulu, lihat README")
+    elif Path(m).stat().st_size <= 500_000_000:
+        problems.append(f"file model {m} cuma {base['model_size_mb']}MB, "
+                        "kemungkinan download belum lengkap (harusnya ~1,2GB)")
+    if problems:
+        return {**base, "ready": False, "detail": "; ".join(problems)}
+    return {**base, "ready": True,
+            "detail": "Model lokal siap di CPU, tanpa limit kuota."}
+
+
+LOG_FILE = ROOT / "ayambit.log"
+
+
+def _log(text):
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {text}\n")
+    except Exception:
+        pass
+
+
+def _answer_start(raw, prompt):
+    """Cari awal jawaban di output llama-cli tanpa bergantung echo persis.
+    Kembalikan indeks mulai jawaban, atau -1 kalau belum ketemu."""
+    # 1) echo persis "> prompt"
+    marker = "> " + prompt
+    idx = raw.find(marker)
+    if idx >= 0:
+        return idx + len(marker)
+    # 2) echo dengan whitespace/ANSI beda: cari baris "> ..." setelah banner,
+    #    lalu lewati baris-baris echo prompt sampai baris kosong pertama.
+    m = re.search(r"(?m)^> ", raw)
+    if not m:
+        return -1
+    rest = raw[m.start():]
+    # echo prompt bisa multi-baris; jawaban mulai setelah baris kosong
+    # yang mengikuti echo. Prompt kita tidak mengandung baris kosong di
+    # awal, jadi ambil pemisah "\n\n" pertama setelah baris ">".
+    sep = rest.find("\n\n")
+    if sep < 0:
+        return -1
+    # pastikan bagian sebelum pemisah memang mirip prompt (kata pertama sama)
+    head = rest[2:sep].strip()
+    first_word = prompt.strip().split()[0] if prompt.strip() else ""
+    if first_word and first_word.lower() not in head.lower():
+        return -1
+    return m.start() + sep + 2
 
 
 def run_inference(messages, settings, sources, tools, emit):
     b, m = binary_path(), model_path()
     if not b or not m:
         raise RuntimeError(status()["detail"])
+    ok, detail, help_text = probe_binary(b)
+    if not ok:
+        raise RuntimeError(detail)
     prompt = build_prompt(messages, settings, sources, tools)
-    cmd = [b, "-m", m, "-sys", build_system(settings), "-p", prompt,
-           "-n", str(settings["max_tokens"]), "-c", str(CTX), "-t", THREADS,
-           "--temp", str(settings["temperature"]),
-           "--top-p", str(settings["top_p"]),
-           "--repeat-penalty", "1.15", "-r", "Human:", "-r", "\nQuestion:",
-           "-r", "\nDocument:", "-r", "\nTool result:",
-           "--single-turn", "--simple-io", "--log-disable"]
+    # Hanya kirim flag yang benar-benar didukung binary ini (versi bitnet.cpp
+    # beda-beda; flag tak dikenal bikin llama-cli langsung exit -> kosong).
+    def has(flag):
+        return flag in help_text
+    cmd = [b, "-m", m]
+    if has("-sys"):
+        cmd += ["-sys", build_system(settings)]
+    else:
+        prompt = build_system(settings) + "\n\n" + prompt
+    cmd += ["-p", prompt, "-n", str(settings["max_tokens"]),
+            "-c", str(CTX), "-t", THREADS]
+    if has("--temp"):
+        cmd += ["--temp", str(settings["temperature"])]
+    if has("--top-p"):
+        cmd += ["--top-p", str(settings["top_p"])]
+    if has("--repeat-penalty"):
+        cmd += ["--repeat-penalty", "1.15"]
+    if has("--reverse-prompt") or has("-r"):
+        for rp in ("Human:", "\nQuestion:", "\nDocument:", "\nTool result:"):
+            cmd += ["-r", rp]
+    for flag in ("--single-turn", "--simple-io", "--log-disable",
+                 "--no-display-prompt"):
+        if has(flag):
+            cmd.append(flag)
+    _log("CMD " + " ".join(cmd[:2]) + f" ... prompt {len(prompt)} chars")
     t0 = time.time()
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, bufsize=1)
+    stderr_parts = []
+
+    def drain_stderr():
+        try:
+            for line in proc.stderr:
+                stderr_parts.append(line)
+        except Exception:
+            pass
+    threading.Thread(target=drain_stderr, daemon=True).start()
     raw, emitted, started = "", "", False
-    stop_markers = ["\n[ Prompt:", "\nHuman:", "\nBITNETAssistant:", "\nExiting",
-                    "\nQuestion:", "\nDocument:", "\nTool result:"]
+    stop_markers = ["\n[ Prompt:", "\nHuman:", "\nBITNETAssistant:",
+                    "\nExiting", "\nQuestion:", "\nDocument:",
+                    "\nTool result:", "\n> "]
     try:
         while True:
+            if time.time() - t0 > 600:
+                proc.kill()
+                raise RuntimeError("inference timeout 600 detik")
             chunk = proc.stdout.read(48)
             if not chunk:
                 break
             raw += chunk
             if not started:
-                # llama-cli meng-echo "> " + prompt utuh (bisa multi-baris);
-                # jawaban dimulai tepat setelah echo prompt itu selesai.
-                marker = "> " + prompt
-                idx = raw.find(marker)
+                idx = _answer_start(raw, prompt)
                 if idx < 0:
                     continue
                 started = True
-                raw = raw[idx + len(marker):]
+                raw = raw[idx:]
             text = raw
             for sm in stop_markers:
                 j = text.find(sm)
@@ -524,7 +647,19 @@ def run_inference(messages, settings, sources, tools, emit):
     finally:
         if proc.poll() is None:
             proc.kill()
+    stderr_tail = "".join(stderr_parts).strip()[-800:]
+    if stderr_tail:
+        _log(f"STDERR exit={proc.returncode}: {stderr_tail}")
     full = emitted.strip()
+    if not full:
+        # Jangan diam: laporkan error aslinya ke UI + log.
+        _log(f"EMPTY exit={proc.returncode} stdout_tail={raw[-500:]!r}")
+        raise RuntimeError(
+            f"model tidak menghasilkan jawaban (llama-cli exit "
+            f"{proc.returncode}). "
+            + (f"Error: {stderr_tail}" if stderr_tail else
+               f"Output terakhir: {raw.strip()[-300:] or '(kosong)'}")
+            + " — detail lengkap di ayambit.log")
     return full, time.time() - t0, max(1, len(full) // 4)
 
 
@@ -682,7 +817,26 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
 
+def self_test():
+    """python3 server.py --self-test : cek binary+model, generate 1 jawaban."""
+    s = status()
+    print(json.dumps(s, ensure_ascii=False, indent=1))
+    if not s["ready"]:
+        print("SELF-TEST GAGAL:", s["detail"])
+        return 1
+    out = []
+    full, secs, _ = run_inference(
+        [{"role": "user", "content": "hai"}],
+        get_settings(), [], [], out.append)
+    print(f"Jawaban ({secs:.1f}s): {full[:300]}")
+    print("SELF-TEST OK" if full.strip() else "SELF-TEST GAGAL: kosong")
+    return 0 if full.strip() else 1
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        RAG.rebuild()
+        sys.exit(self_test())
     info = RAG.rebuild()
     s = status()
     print(f"AyamBit jalan di http://{HOST}:{PORT}", flush=True)

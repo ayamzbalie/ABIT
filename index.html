@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>AyamBit</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" aria-label="Riwayat chat">
+    <div class="side-head">
+      <div class="brand">
+        <span class="brand-row"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><circle cx="30" cy="35" r="18" fill="#f5b921"/><path d="M44 34l11 4.5L44 43z" fill="#e07b24"/><circle cx="36" cy="30" r="3.2" fill="#1c1c1a"/><path d="M24 19c.8-5.4 5.6-8 9.4-6-3 .9-4.4 3.2-4.4 6.4z" fill="#f5b921"/></svg></span><span class="logo">AyamBit</span></span>
+      </div>
+      <button id="newChatBtn" class="new-chat"><span class="btn-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Chat baru</span> <kbd>Ctrl K</kbd></button>
+    </div>
+    <p class="side-label">Riwayat</p>
+    <nav id="chatList"></nav>
+    <div class="side-foot">
+      <div class="panel-btns admin-only" hidden>
+        <button class="panel-btn" data-tab="knowledge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4a2 2 0 0 0-2-2H6.5A2.5 2.5 0 0 0 4 4.5v15z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>Knowledge</button>
+        <button class="panel-btn" data-tab="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3a3 3 0 0 0-3 3 3 3 0 0 0-2 5.2A3.5 3.5 0 0 0 7.5 18 3 3 0 0 0 12 20V6a3 3 0 0 0-3-3z"/><path d="M15 3a3 3 0 0 1 3 3 3 3 0 0 1 2 5.2A3.5 3.5 0 0 1 16.5 18 3 3 0 0 1 12 20"/></svg>Memory</button>
+        <button class="panel-btn" data-tab="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>Pengaturan</button>
+      </div>
+      <div id="modelBadge" class="badge">Memeriksa model…</div>
+    </div>
+  </aside>
+  <div id="overlay"></div>
+
+  <main id="main">
+    <header id="topbar">
+      <button id="menuBtn" aria-label="Buka menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="top-title">AyamBit</div>
+      <div id="statusDot" class="dot dot-wait" title="Status model"></div>
+    </header>
+
+    <section id="chatArea">
+      <div id="welcome">
+        <h1>Halo, saya AyamBit</h1>
+        <p class="welcome-lead">Tanya apa saja.</p>
+        <div class="suggestions">
+          <button class="sugg" data-prompt="Apa itu BitNet? Jelaskan singkat.">Apa itu BitNet?</button>
+          <button class="sugg" data-prompt="Berapa 1234 × 56?">Berapa 1234 × 56?</button>
+          <button class="sugg" data-prompt="Sekarang tanggal berapa dan jam berapa?">Tanggal dan jam sekarang?</button>
+          <button class="sugg" data-prompt="Apa saja fitur AyamBit menurut dokumen knowledge?">Fitur AyamBit?</button>
+        </div>
+      </div>
+      <div id="messages"></div>
+    </section>
+
+    <footer id="composerWrap">
+      <div id="composer">
+        <textarea id="input" rows="1" placeholder="Ketik pesan…" aria-label="Ketik pesan"></textarea>
+        <button id="sendBtn">Kirim</button>
+      </div>
+      <p class="disclaimer">Jawaban bisa keliru.</p>
+    </footer>
+  </main>
+
+  <div id="panelOverlay"></div>
+  <aside id="panel" class="admin-only" hidden aria-label="Panel admin">
+    <div class="panel-head">
+      <div class="panel-tabs" role="tablist">
+        <button class="ptab" data-tab="knowledge">Knowledge</button>
+        <button class="ptab" data-tab="memory">Memory</button>
+        <button class="ptab" data-tab="settings">Pengaturan</button>
+      </div>
+      <button id="panelClose" aria-label="Tutup panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+
+    <section class="ptab-body" id="tab-knowledge">
+      <h2 class="panel-title">Knowledge</h2>
+      <p class="panel-desc">Dokumen bahan jawaban (.md/.txt).</p>
+      <div id="docList" class="item-list"></div>
+      <label class="fld">Nama
+        <input id="docName" type="text" placeholder="catatan-saya.md">
+      </label>
+      <label class="fld">Isi
+        <textarea id="docContent" rows="6" placeholder="Tempel teks…"></textarea>
+      </label>
+      <div class="row-btns">
+        <button id="docAddBtn" class="primary-btn">Tambah</button>
+        <label class="ghost-btn">Upload
+          <input id="docFile" type="file" accept=".md,.txt,text/plain,text/markdown" hidden>
+        </label>
+        <button id="reindexBtn" class="ghost-btn">Reindex</button>
+      </div>
+      <p id="docStatus" class="panel-status"></p>
+    </section>
+
+    <section class="ptab-body" id="tab-memory">
+      <h2 class="panel-title">Memory</h2>
+      <p class="panel-desc">Fakta yang diingat AyamBit.</p>
+      <div id="factList" class="item-list"></div>
+      <label class="fld">Fakta baru
+        <input id="factInput" type="text" placeholder="mis. User kuliah di Undip">
+      </label>
+      <div class="row-btns">
+        <button id="factAddBtn" class="primary-btn">Tambah</button>
+      </div>
+      <p id="factStatus" class="panel-status"></p>
+    </section>
+
+    <section class="ptab-body" id="tab-settings">
+      <h2 class="panel-title">Pengaturan</h2>
+      <label class="fld">System prompt
+        <textarea id="setSystem" rows="7"></textarea>
+      </label>
+      <label class="fld"><span class="fld-head">Temperature <span id="tempVal" class="fld-val"></span></span>
+        <input id="setTemp" type="range" min="0" max="2" step="0.05">
+      </label>
+      <label class="fld"><span class="fld-head">Max tokens <span id="maxVal" class="fld-val"></span></span>
+        <input id="setMax" type="range" min="32" max="1024" step="32">
+      </label>
+      <label class="fld"><span class="fld-head">Top-p <span id="toppVal" class="fld-val"></span></span>
+        <input id="setTopp" type="range" min="0.05" max="1" step="0.05">
+      </label>
+      <div class="row-btns">
+        <button id="setSaveBtn" class="primary-btn">Simpan</button>
+        <button id="setResetBtn" class="ghost-btn">Reset</button>
+      </div>
+      <p id="setStatus" class="panel-status"></p>
+    </section>
+  </aside>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

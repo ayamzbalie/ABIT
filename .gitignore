@@ -1,0 +1,11 @@
+models/
+*.gguf
+bitnet.cpp/
+build/
+__pycache__/
+.venv/
+memory.json
+settings.json
+knowledge_index.json
+knowledge/*
+!knowledge/contoh-ayambit.md
